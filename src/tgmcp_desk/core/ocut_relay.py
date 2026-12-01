@@ -35,6 +35,8 @@ from urllib.parse import urlsplit
 MCP_PATH = "/api/external-mcp/mcp"
 DEFAULT_PROTOCOL = "2025-06-18"
 INIT_ID = "keepalive-init"
+# OpenChatCut's target_project error when a browser took the project over an offline binding.
+STALE_HINT = b"Start a new MCP session"
 HOP_BY_HOP = {
     "connection",
     "keep-alive",
@@ -359,9 +361,11 @@ class _Handler(BaseHTTPRequestHandler):
                 )
             if single and msg.get("method") == "notifications/initialized":
                 return self._empty(202)
+            tool = None
             if single and msg.get("method") == "tools/call":
-                relay.note_call((msg.get("params") or {}).get("name"))
-            self._forward(raw, auth, retry=True)
+                tool = (msg.get("params") or {}).get("name")
+                relay.note_call(tool)
+            self._forward(raw, auth, retry=True, tool=tool)
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as e:  # noqa: BLE001 - report every failure to the caller
@@ -378,7 +382,7 @@ class _Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
 
-    def _forward(self, raw: bytes, auth: str | None, retry: bool) -> None:
+    def _forward(self, raw: bytes, auth: str | None, retry: bool, tool: str | None = None) -> None:
         relay = self.relay
         s = relay.ensure_session(auth)
         headers = {
@@ -400,13 +404,23 @@ class _Handler(BaseHTTPRequestHandler):
                     relay.log(f"上游会话失效（HTTP {r.status}），重新握手")
                     relay.drop_session(s.sid)
                     c.close()
-                    return self._forward(raw, auth, retry=False)
+                    return self._forward(raw, auth, retry=False, tool=tool)
                 self.send_response(r.status)
                 self.send_header("Content-Type", r.getheader("Content-Type") or "text/plain")
                 self.send_header("Content-Length", str(len(err)))
                 self.end_headers()
                 self.wfile.write(err)
                 return
+            buffered = None
+            if retry and tool and tool.endswith("target_project"):
+                # A project opened in the browser after an offline binding: OpenChatCut asks for
+                # a new MCP session. Start one ourselves and retry, instead of failing forever.
+                buffered = r.read()
+                if STALE_HINT in buffered:
+                    relay.log("工程已在编辑器打开，换一条新的上游会话重新绑定")
+                    relay.drop_session(s.sid)
+                    c.close()
+                    return self._forward(raw, auth, retry=False, tool=tool)
             self.send_response(r.status)
             for k, v in r.getheaders():
                 if k.lower() not in HOP_BY_HOP and k.lower() != "mcp-session-id":
@@ -414,7 +428,10 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Mcp-Session-Id", s.sid)
             self.send_header("Connection", "close")
             self.end_headers()
-            self._pipe(r)
+            if buffered is not None:
+                self.wfile.write(buffered)
+            else:
+                self._pipe(r)
         finally:
             c.close()
 

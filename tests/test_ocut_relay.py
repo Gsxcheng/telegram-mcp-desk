@@ -23,6 +23,7 @@ class FakeOcut:
 
     def __init__(self):
         self.sessions: set[str] = set()
+        self.stale: set[str] = set()
         self.counter = 0
         self.hosts: list[str] = []
         self.auths: list[str | None] = []
@@ -61,6 +62,30 @@ class FakeOcut:
                     self.wfile.write(out)
                     return
                 sid = self.headers.get("Mcp-Session-Id")
+                params = msg.get("params") or {}
+                if params.get("name") == "target_project" and sid in fake.stale:
+                    text = json.dumps(
+                        {
+                            "outcome": "stale",
+                            "message": "open in a browser editor. Start a new MCP session",
+                        }
+                    )
+                    out = json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": msg["id"],
+                            "result": {
+                                "isError": True,
+                                "content": [{"type": "text", "text": text}],
+                            },
+                        }
+                    ).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+                    return
                 if sid not in fake.sessions:
                     err = b'{"error":"Session not found"}'
                     self.send_response(404)
@@ -232,3 +257,17 @@ def test_parse_rpc_json_and_sse():
     sse = b'event: message\ndata: {"id":2}\n\ndata: {"id":3}\n\n'
     assert parse_rpc(sse, "text/event-stream") == [{"id": 2}, {"id": 3}]
     assert parse_rpc(b"nope", "application/json") == []
+
+
+def test_target_project_stale_starts_new_session(env):
+    fake, relay, lines = env
+    tool(relay.listen_port, 1)
+    fake.stale.add("S1")  # offline binding taken over by the browser editor
+    status, headers, out = call(
+        relay.listen_port,
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "target_project"}},
+    )
+    msgs = [m for m in parse_rpc(out, headers.get("content-type")) if m.get("id") == 5]
+    assert status == 200 and msgs[0]["result"]["sid"] == "S2"
+    assert headers["mcp-session-id"] == "S2"
+    assert any("编辑器打开" in line for line in lines)
