@@ -34,7 +34,7 @@
 
 ## 下载和使用
 
-1. 到 [Releases](../../releases) 下载 `TGMCP-Desk-<版本>-windows-x64.zip`，解压后运行 `TGMCP Desk.exe`。
+1. 到 [Releases](../../releases) 下载 `TGMCP-Desk-<版本>-windows-x64.exe`，放在任意文件夹直接运行（单个文件，每次启动会先解压到临时目录，需要几秒）。
    程序没有代码签名，Windows 可能提示「已保护你的电脑」，点「更多信息 → 仍要运行」。
 2. 按向导走：安装 → 填 api_id / api_hash → 代理 → 登录 → 选择聊天和工具权限 → 完成。
 3. 在「状态与连接」里复制你所用客户端的配置。
@@ -78,7 +78,7 @@ uv run python tools/check_no_secrets.py
 - `src/tgmcp_desk/ui/`：PySide6 界面。
 - `tests/fakes/`：测试用的假 Telethon，所有数据都是编造的。
 
-打包：`uv sync --group build && uv run python packaging/make_icon.py && uv run pyinstaller packaging/tgmcp-desk.spec`。推送 `v*` 标签，或在 Actions 里手动运行 Release 工作流并填版本号，都会构建 exe 并创建草稿 Release。
+打包（单个 exe，输出 `dist/TGMCP Desk.exe`）：`uv sync --group build && uv run python packaging/make_icon.py && uv run pyinstaller packaging/tgmcp-desk.spec`。推送 `v*` 标签，或在 Actions 里手动运行 Release 工作流并填版本号，都会构建 exe 并创建草稿 Release。
 
 ## 许可证
 
