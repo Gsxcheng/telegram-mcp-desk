@@ -261,3 +261,21 @@ def test_ocut_port_busy_reports_error(app, fake_install):
     finally:
         ocut.set_enabled(False)
         busy.close()
+
+
+def test_relay_only_first_use_skips_telegram_setup(app, tmp_path, monkeypatch):
+    from tgmcp_desk.ui.app import DeskApp
+
+    monkeypatch.setenv("TGMCP_DESK_HOME", str(tmp_path / "home"))
+    desk = DeskApp(app)
+    desk.settings.ocut_listen_port = free_port()
+    try:
+        desk.choose_relay_only()
+        saved = Settings.load()
+        assert saved.tg_setup_skipped and saved.ocut_relay_enabled
+        assert desk.ocut.is_running()
+        assert desk.window.ocut_tab.enabled.isChecked()
+        assert desk.tray.a_ocut.isChecked()
+        assert not (tmp_path / "home" / "telegram-mcp").exists()  # nothing installed
+    finally:
+        desk.ocut.stop()

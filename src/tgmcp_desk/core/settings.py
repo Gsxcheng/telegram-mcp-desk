@@ -44,6 +44,8 @@ class Settings:
     download_proxy: str = ""
     # OpenChatCut keep-alive relay (core/ocut_relay.py); off unless the user turns it on.
     ocut_relay_enabled: bool = False
+    # The user chose "relay only" on first launch: don't push the telegram-mcp wizard.
+    tg_setup_skipped: bool = False
     ocut_listen_port: int = 5198
     ocut_upstream: str = "http://127.0.0.1:5199"
 
