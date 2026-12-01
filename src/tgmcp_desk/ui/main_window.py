@@ -32,6 +32,7 @@ from ..core.settings import UPSTREAM_REPO, Settings
 from . import flows
 from .common import app_icon, open_path, state_icon
 from .login_widget import LoginWidget
+from .ocut import OcutController, OcutTab
 from .processes import ServerController
 from .proxy_widget import ProxyWidget
 
@@ -45,9 +46,10 @@ ABOUT = (
 
 
 class LogView(QWidget):
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, path=None):
         super().__init__()
         self.settings = settings
+        self.path = path or settings.log_path
         self.offset = 0
         self.text = QPlainTextEdit()
         self.text.setReadOnly(True)
@@ -56,7 +58,7 @@ class LogView(QWidget):
         self.follow = QCheckBox("自动滚动到最新")
         self.follow.setChecked(True)
         open_btn = QPushButton("打开日志文件夹")
-        open_btn.clicked.connect(lambda: open_path(self.settings.log_dir))
+        open_btn.clicked.connect(lambda: open_path(self.path.parent))
         clear_btn = QPushButton("清空显示")
         clear_btn.clicked.connect(self.text.clear)
         row = QHBoxLayout()
@@ -73,12 +75,12 @@ class LogView(QWidget):
         self.timer.start()
         # Start near the end of an existing log instead of replaying megabytes.
         try:
-            self.offset = max(0, self.settings.log_path.stat().st_size - 64 * 1024)
+            self.offset = max(0, self.path.stat().st_size - 64 * 1024)
         except OSError:
             self.offset = 0
 
     def poll(self) -> None:
-        chunk, self.offset = supervisor.read_tail(self.settings.log_path, self.offset)
+        chunk, self.offset = supervisor.read_tail(self.path, self.offset)
         if chunk:
             bar = self.text.verticalScrollBar()
             self.text.appendPlainText(chunk.rstrip("\n"))
@@ -323,10 +325,16 @@ class MainWindow(QMainWindow):
     rerunWizard = Signal()
     quitRequested = Signal()
 
-    def __init__(self, settings: Settings, controller: ServerController):
+    def __init__(
+        self,
+        settings: Settings,
+        controller: ServerController,
+        ocut: OcutController | None = None,
+    ):
         super().__init__()
         self.settings = settings
         self.controller = controller
+        self.ocut = ocut or OcutController(settings, self)
         self.setWindowTitle("TGMCP Desk（非官方）")
         self.setWindowIcon(app_icon())
         self.resize(860, 640)
@@ -336,6 +344,7 @@ class MainWindow(QMainWindow):
         self.settings_tab.rerunWizard.connect(self.rerunWizard.emit)
         self.settings_tab.changed.connect(self.status_tab.reload)
         self.log_tab = LogView(settings)
+        self.ocut_tab = OcutTab(settings, self.ocut, LogView(settings, settings.ocut_log_path))
         about = QLabel(ABOUT)
         about.setWordWrap(True)
         about.setOpenExternalLinks(True)
@@ -344,6 +353,7 @@ class MainWindow(QMainWindow):
         QVBoxLayout(about_w).addWidget(about)
         self.tabs.addTab(self.status_tab, "状态与连接")
         self.tabs.addTab(self.log_tab, "日志")
+        self.tabs.addTab(self.ocut_tab, "OpenChatCut 中转")
         self.tabs.addTab(self.settings_tab, "设置")
         self.tabs.addTab(about_w, "关于")
         self.setCentralWidget(self.tabs)
@@ -351,6 +361,11 @@ class MainWindow(QMainWindow):
     def reload(self) -> None:
         self.status_tab.reload()
         self.settings_tab.reload()
+        self.ocut_tab.reload()
+
+    def show_ocut(self) -> None:
+        self.tabs.setCurrentWidget(self.ocut_tab)
+        self.bring_to_front()
 
     def show_log(self) -> None:
         self.tabs.setCurrentWidget(self.log_tab)
@@ -379,6 +394,8 @@ class Tray(QSystemTrayIcon):
         self.settings = settings
         self.controller = controller
         self.window = window
+        self.ocut = window.ocut
+        self._tg = (controller.state, controller.state_text)
         menu = QMenu()
         self.status = QAction("状态：已停止", menu)
         self.status.setEnabled(False)
@@ -399,12 +416,23 @@ class Tray(QSystemTrayIcon):
         self.a_auto.setChecked(settings.auto_restart)
         self.a_auto.toggled.connect(self._auto)
         menu.addSeparator()
+        self.ocut_status = QAction("OpenChatCut 中转：未开启", menu)
+        self.ocut_status.triggered.connect(window.show_ocut)
+        menu.addAction(self.ocut_status)
+        self.a_ocut = menu.addAction("启用 OpenChatCut 中转")
+        self.a_ocut.setCheckable(True)
+        self.a_ocut.setChecked(settings.ocut_relay_enabled)
+        self.a_ocut.toggled.connect(self._ocut_toggle)
+        menu.addAction("重启 OpenChatCut 中转", self.ocut.restart)
+        menu.addSeparator()
         menu.addAction("退出（并停止服务）", self.quitRequested.emit)
         self.menu = menu
         self.setContextMenu(menu)
         self.activated.connect(self._activated)
         controller.stateChanged.connect(self._state)
         controller.notify.connect(self._notify)
+        self.ocut.stateChanged.connect(self._ocut_state)
+        self.ocut.notify.connect(self._notify)
         self._state(controller.state, controller.state_text)
 
     def _activated(self, reason) -> None:
@@ -415,12 +443,38 @@ class Tray(QSystemTrayIcon):
             self.window.bring_to_front()
 
     def _state(self, state: str, text: str) -> None:
-        key = {"waiting": "starting", "external": "running"}.get(state, state)
-        self.setIcon(state_icon(key))
-        self.setToolTip(f"TGMCP Desk：{text}"[:63])
+        self._tg = (state, text)
         self.status.setText(f"状态：{text}")
         self.a_start.setEnabled(state == "stopped")
         self.a_stop.setEnabled(state != "stopped")
+        self._refresh()
+
+    def _ocut_state(self, state: str, text: str) -> None:
+        self.ocut_status.setText(f"OpenChatCut 中转：{text}")
+        self.a_ocut.blockSignals(True)
+        self.a_ocut.setChecked(self.settings.ocut_relay_enabled)
+        self.a_ocut.blockSignals(False)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        state, text = self._tg
+        keys = [{"waiting": "starting", "external": "running"}.get(state, state)]
+        tip = f"TG：{text}"
+        if self.settings.ocut_relay_enabled:
+            keys.append(self.ocut.state)
+            tip += f"\n剪辑中转：{self.ocut.state_text}"
+        for key in ("error", "starting", "running"):
+            if key in keys:
+                break
+        else:
+            key = "stopped"
+        self.setIcon(state_icon(key))
+        self.setToolTip(tip[:120])
+
+    def _ocut_toggle(self, on: bool) -> None:
+        self.ocut.set_enabled(on)
+        self.window.ocut_tab.reload()
+        self._refresh()
 
     def _notify(self, message: str, level: str) -> None:
         icon = {

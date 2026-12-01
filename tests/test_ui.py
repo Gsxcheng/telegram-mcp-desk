@@ -210,3 +210,72 @@ def test_main_window_and_wizard_build(app, fake_install):
     assert "未设置" in w.settings_tab.chats_label.text()
     wiz = SetupWizard(settings, c)
     assert len(wiz.pageIds()) == 7
+
+
+def test_ocut_relay_from_main_window_and_tray(app, fake_install):
+    from tgmcp_desk.ui.main_window import MainWindow, Tray
+    from tgmcp_desk.ui.ocut import OcutController
+    from tgmcp_desk.ui.processes import ServerController
+
+    settings, _ = fake_install
+    upstream = socket.socket()
+    upstream.bind(("127.0.0.1", 0))
+    upstream.listen()
+    settings.ocut_listen_port = free_port()
+    settings.ocut_upstream = f"http://127.0.0.1:{upstream.getsockname()[1]}"
+    ocut = OcutController(settings)
+    w = MainWindow(settings, ServerController(settings), ocut)
+    tray = Tray(settings, w.controller, w)
+    assert ocut.state == "stopped"
+    tray.a_ocut.setChecked(True)  # same as ticking "启用 OpenChatCut 中转" in the tray
+    try:
+        assert settings.ocut_relay_enabled and Settings.load().ocut_relay_enabled
+        assert wait_until(lambda: ocut.state == "running")
+        assert w.ocut_tab.enabled.isChecked()
+        assert "在线" in tray.ocut_status.text()
+        assert "剪辑中转" in tray.toolTip()
+        upstream.close()  # OpenChatCut closed
+        assert wait_until(lambda: ocut.state == "starting", timeout=15)
+        w.ocut_tab.refresh()
+    finally:
+        tray.a_ocut.setChecked(False)
+        upstream.close()
+    assert ocut.state == "stopped" and not ocut.is_running()
+
+
+def test_ocut_port_busy_reports_error(app, fake_install):
+    from tgmcp_desk.ui.ocut import OcutController
+
+    settings, _ = fake_install
+    busy = socket.socket()
+    busy.bind(("127.0.0.1", 0))
+    busy.listen()
+    settings.ocut_listen_port = busy.getsockname()[1]
+    ocut = OcutController(settings)
+    notes = []
+    ocut.notify.connect(lambda m, level: notes.append(m))
+    try:
+        ocut.set_enabled(True)
+        assert ocut.state == "error" and "被占用" in ocut.state_text
+        assert len(notes) == 1
+    finally:
+        ocut.set_enabled(False)
+        busy.close()
+
+
+def test_relay_only_first_use_skips_telegram_setup(app, tmp_path, monkeypatch):
+    from tgmcp_desk.ui.app import DeskApp
+
+    monkeypatch.setenv("TGMCP_DESK_HOME", str(tmp_path / "home"))
+    desk = DeskApp(app)
+    desk.settings.ocut_listen_port = free_port()
+    try:
+        desk.choose_relay_only()
+        saved = Settings.load()
+        assert saved.tg_setup_skipped and saved.ocut_relay_enabled
+        assert desk.ocut.is_running()
+        assert desk.window.ocut_tab.enabled.isChecked()
+        assert desk.tray.a_ocut.isChecked()
+        assert not (tmp_path / "home" / "telegram-mcp").exists()  # nothing installed
+    finally:
+        desk.ocut.stop()
