@@ -42,6 +42,10 @@ class Settings:
     start_server_on_launch: bool = True
     # Proxy for downloads (uv, Python, upstream source); empty = system default.
     download_proxy: str = ""
+    # OpenChatCut keep-alive relay (core/ocut_relay.py); off unless the user turns it on.
+    ocut_relay_enabled: bool = False
+    ocut_listen_port: int = 5198
+    ocut_upstream: str = "http://127.0.0.1:5199"
 
     @property
     def install_path(self) -> Path:
@@ -58,6 +62,10 @@ class Settings:
     @property
     def log_path(self) -> Path:
         return self.log_dir / "telegram-mcp.log"
+
+    @property
+    def ocut_log_path(self) -> Path:
+        return data_dir() / "logs" / "ocut-relay.log"
 
     def venv_python(self) -> Path:
         venv = self.install_path / ".venv"

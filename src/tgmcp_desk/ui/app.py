@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon, QWizar
 from ..core.settings import APP_NAME, Settings
 from .common import app_icon
 from .main_window import MainWindow, Tray
+from .ocut import OcutController
 from .processes import ServerController
 from .wizard import SetupWizard
 
@@ -42,7 +43,8 @@ class DeskApp:
         self.app = app
         self.settings = Settings.load()
         self.controller = ServerController(self.settings)
-        self.window = MainWindow(self.settings, self.controller)
+        self.ocut = OcutController(self.settings)
+        self.window = MainWindow(self.settings, self.controller, self.ocut)
         self.window.rerunWizard.connect(self.run_wizard)
         self.tray = Tray(self.settings, self.controller, self.window)
         self.tray.quitRequested.connect(self.quit)
@@ -75,8 +77,14 @@ class DeskApp:
     def start(self) -> int:
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray.show()
+        if self.settings.ocut_relay_enabled:
+            self.ocut.start()
         if not self.settings.setup_done or not self.settings.venv_python().is_file():
-            if not self.run_wizard() and not self.settings.setup_done:
+            if (
+                not self.run_wizard()
+                and not self.settings.setup_done
+                and not self.settings.ocut_relay_enabled
+            ):
                 return 0
         elif self.settings.start_server_on_launch:
             QTimer.singleShot(0, self.controller.start)
@@ -84,6 +92,7 @@ class DeskApp:
         return self.app.exec()
 
     def quit(self) -> None:
+        self.ocut.stop()
         self.controller.stop()
         self.tray.hide()
         self.app.quit()
@@ -106,4 +115,5 @@ def run(argv: list[str] | None = None) -> int:
     try:
         return desk.start()
     finally:
+        desk.ocut.stop()
         desk.controller.stop()
